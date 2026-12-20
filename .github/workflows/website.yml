@@ -1,0 +1,75 @@
+name: Sync CV and deploy website
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: website-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Download private CV
+        if: github.event_name != 'push'
+        env:
+          CV_TOKEN: ${{ secrets.CV_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CV_TOKEN" ]; then
+            echo 'Set the CV_REPO_TOKEN repository secret first.' >&2
+            exit 1
+          fi
+          curl --fail --silent --show-error --location \
+            -H "Authorization: Bearer $CV_TOKEN" \
+            -H 'Accept: application/vnd.github.raw+json' \
+            'https://api.github.com/repos/jvhemmer/cv/contents/CV.pdf?ref=main' \
+            --output "$RUNNER_TEMP/CV.pdf"
+          if [ "$(head -c 5 "$RUNNER_TEMP/CV.pdf")" != '%PDF-' ]; then
+            echo 'Downloaded file is not a PDF.' >&2
+            exit 1
+          fi
+          install -m 644 "$RUNNER_TEMP/CV.pdf" assets/documents/Johann-Hemmer-CV.pdf
+
+      - name: Commit updated CV
+        if: github.event_name != 'push'
+        run: |
+          if ! git diff --quiet -- assets/documents/Johann-Hemmer-CV.pdf; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add assets/documents/Johann-Hemmer-CV.pdf
+            git commit -m 'Update published CV'
+            git push origin HEAD:main
+          fi
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/jekyll-build-pages@v1
+        with:
+          source: ./
+          destination: ./_site
+      - uses: actions/upload-pages-artifact@v3
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
